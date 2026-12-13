@@ -312,6 +312,8 @@ public struct TerminalDrawerView: View {
             Label(tr("查看日志", "檢視日誌", "View Log"), systemImage: "terminal")
         case .openAppManagementSettings:
             Label(tr("开启权限", "開啟權限", "Grant Permission"), systemImage: "lock.open.fill")
+        case .openTapManagement:
+            Label(tr("前往信任源", "前往信任源", "Manage Taps"), systemImage: "checkmark.shield")
         }
     }
 }

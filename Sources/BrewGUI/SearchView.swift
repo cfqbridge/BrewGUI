@@ -248,6 +248,7 @@ public struct SearchView: View {
                     installedPkg: installedPkg,
                     adoptableApp: adoptApp,
                     isLocalOlderThanCask: store.adoptCandidate(for: entry.name)?.isLocalOlderThanCask ?? false,
+                    isTapUntrusted: store.isTapUntrusted(entry.tap),
                     isRunningTask: store.isPackageCurrentlyRunning(entry.name),
                     isQueuedTask: store.isPackageQueued(entry.name),
                     downloadProgress: store.isPackageCurrentlyRunning(entry.name) ? store.activeDownloadInfo?.progressFraction : nil,
@@ -764,6 +765,7 @@ private struct SearchCatalogRow: View {
     let installedPkg: BrewPackage?
     let adoptableApp: String?
     let isLocalOlderThanCask: Bool
+    let isTapUntrusted: Bool
     let isRunningTask: Bool
     let isQueuedTask: Bool
     let downloadProgress: Double?
@@ -818,6 +820,9 @@ private struct SearchCatalogRow: View {
 
                     if let tap = entry.tap, !tap.isEmpty {
                         BadgeView(text: tr("第三方源", "第三方源", "3rd-Party"), color: .indigo)
+                        if isTapUntrusted {
+                            BadgeView(text: tr("源未信任", "源未信任", "Untrusted Tap"), color: .orange)
+                        }
                     }
 
                     if entry.isDisabled {
@@ -1011,9 +1016,14 @@ private struct SearchCatalogRow: View {
                     Button {
                         onInstall()
                     } label: {
-                        Label(tr("安装", "安裝", "Install"), systemImage: "arrow.down.circle")
+                        if isTapUntrusted {
+                            Label(tr("信任并安装", "信任並安裝", "Trust & Install"), systemImage: "checkmark.shield")
+                        } else {
+                            Label(tr("安装", "安裝", "Install"), systemImage: "arrow.down.circle")
+                        }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(isTapUntrusted ? .orange : nil)
                     .controlSize(.small)
                 }
 

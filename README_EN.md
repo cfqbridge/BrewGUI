@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cfqbridge/BrewGUI/releases"><img src="https://img.shields.io/badge/Release-v3.2.261121-blue.svg" alt="Release Version"></a>
+  <a href="https://github.com/cfqbridge/BrewGUI/releases"><img src="https://img.shields.io/badge/Release-v3.3.261214-blue.svg" alt="Release Version"></a>
   <a href="#"><img src="https://img.shields.io/badge/Platform-macOS%2014.0%2B%20%7C%20Apple%20Silicon-black.svg" alt="Platform"></a>
   <a href="#"><img src="https://img.shields.io/badge/Swift-6.0%20%7C%20Native%20AppKit%20%2B%20SwiftUI-orange.svg" alt="Swift"></a>
   <a href="#"><img src="https://img.shields.io/badge/i18n-简体中文%20%7C%20繁體中文%20%7C%20English-teal.svg" alt="i18n"></a>
@@ -51,8 +51,8 @@
 ### 3. 📦 Visual Package Management, On-Demand Inspector & Contextual Flow (v3.0)
 - **Real App Icons & Low-Cognitive-Load Visual Language**: Installed desktop apps render their real high-resolution `/Applications` bundle icons (`NSCache`-backed), while un-installed packages and CLI tools display category-tinted semantic squircle icons. All technical CLI jargon (`Cask`, `Formula`, `Pinned`, `--greedy`, `--zap`) is replaced with clear human-friendly labels (`Desktop App`, `CLI Tool`, `Version Locked`, `Include Self-Updating Apps`).
 - **On-Demand Package Detail Sheet (`PackageDetailSheetView`)**: Click the `ⓘ` button on any package row to inspect its localized summary, size, install path, dependencies grid (`dependencies`), and Homebrew post-install configuration notes (`caveats` with one-click copy), keeping the main list clean and focused.
-- **Contextual Gatekeeper Unblock & Direct Open**: Automatically checks `com.apple.quarantine` via `getxattr` and surfaces the orange **Unblock** button *only* on apps that actually carry quarantine attributes; installed desktop apps feature a direct **Open** button across Search, Installed, and outcome banners.
-- **Natural Action Flow & Proportional Storage Bar**: Access **Backup & Restore** (`Brewfile` export/import) and **Filter Options** right from the Installed toolbar, with an inline prompt when self-updating apps have newer versions; the Maintenance view features a dual-color proportional bar comparing downloadable cache vs. app leftovers at a glance.
+- **Direct Open & On-Demand Gatekeeper Unblock**: Installed desktop apps default to a direct **Open** primary button across Search, Installed, and outcome banners; for unnotarized apps blocked as "damaged", an on-demand **Unblock / Remove Quarantine** action is available in the row's `···` menu and detail sheet.
+- **Natural Action Flow & Proportional Storage Bar**: Access **Filter Options** from the Installed toolbar with inline prompts for adoptable local apps and self-updating apps (while Backup & Restore lives cleanly in the sidebar's **Setup & Migration → Batch & Migration** section); the Maintenance view features a dual-color proportional bar comparing downloadable cache vs. app leftovers at a glance.
 - **Resilient Uninstall & `--zap` Fallback**: Uninstall desktop apps normally or clean all associated preferences/caches; if macOS Full Disk Access blocks protected paths (`com.apple.sharedfilelist`), BrewGUI automatically falls back to forced Cask removal and safely trashes remaining user-directory leftovers without leaving Caskroom backups behind.
 
 ### 4. 🧹 4-in-1 Advanced Maintenance (Cache / `:zap` Leftovers / Services / Doctor)

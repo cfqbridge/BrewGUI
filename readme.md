@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cfqbridge/BrewGUI/releases"><img src="https://img.shields.io/badge/Release-v3.2.261121-blue.svg" alt="Release Version"></a>
+  <a href="https://github.com/cfqbridge/BrewGUI/releases"><img src="https://img.shields.io/badge/Release-v3.3.261214-blue.svg" alt="Release Version"></a>
   <a href="#"><img src="https://img.shields.io/badge/Platform-macOS%2014.0%2B%20%7C%20Apple%20Silicon-black.svg" alt="Platform"></a>
   <a href="#"><img src="https://img.shields.io/badge/Swift-6.0%20%7C%20Native%20AppKit%20%2B%20SwiftUI-orange.svg" alt="Swift"></a>
   <a href="#"><img src="https://img.shields.io/badge/i18n-简体中文%20%7C%20繁體中文%20%7C%20English-teal.svg" alt="i18n"></a>
@@ -51,8 +51,8 @@ Homebrew 是 macOS 上无可替代的包管理神器，但在日常使用中经�
 ### 3. 📦 视觉化已安装包管理、按需透视与智能交互 (v3.0 全面进化)
 - **真实图标与低认知负担视觉语言**：本地已安装桌面应用直接展示 `/Applications` 原生高清图标，未安装及命令行工具采用场景语义着色圆角图标；全界面彻底去术语化（以「桌面应用 / 命令行工具 / 版本已锁定 / 含自更新软件 / 卸载并清理残留」取代生涩的 `Cask / Formula / Pinned / --greedy / --zap`）。
 - **按需软件包详情弹窗 (`PackageDetailSheetView`)**：点击任意软件右侧 `ⓘ` 按钮即可按需查看完整功能简介、体积与安装状态、依赖包列表 (`dependencies`) 以及 Homebrew 关键配置提示 (`caveats`，带一键复制命令)，平时保持列表极致清爽。
-- **情境化「解除拦截」与一键「打开」**：自动检测本地 `.app` 是否带有 macOS 隔离属性 (`com.apple.quarantine`)，**仅在确实存在拦截风险的软件行**自动浮现橙色「解除拦截」按钮；已安装桌面应用在搜索页、已安装页及操作结果横幅中均可一键「打开」。
-- **顺手的操作动线与空间比例条**：在「已安装」顶栏就近集成「备份与迁移」（导出/恢复标准 `Brewfile`）与「筛选选项」菜单，底部内联提示可升级的自更新软件数量；「清理与维护」顶部新增双色比例条直观对比「安装包缓存」与「卸载残留」可释放空间。
+- **一键「打开」与按需「解除拦截」**：已安装桌面应用在搜索页、已安装页及操作结果横幅中默认主按钮均为一键「打开」；对于未公证被系统提示“已损坏”的应用，可在行尾 `···` 更多菜单或详情页中按需一键「解除“已损坏”安全拦截」。
+- **顺手的操作动线与空间比例条**：在「已安装」顶栏整合「筛选选项」菜单，并在检测到可接管本地应用或可升级的自更新软件时就近给出轻量引导条（备份与恢复统一收归左侧「装机与迁移 → 批量与迁移」专区）；「清理与维护」顶部新增双色比例条直观对比「安装包缓存」与「卸载残留」可释放空间。
 - **容错彻底卸载 (`--zap`)**：卸载桌面应用支持仅移除主程序或连带清理配置缓存；当遇到 macOS 完全磁盘访问权限受限路径（如 `sharedfilelist`）中断时，自动回退执行强制卸载清除 Caskroom 备份并安全清理其余用户目录残留，杜绝半卸载死锁。
 
 ### 4. 🧹 四合一进阶清理与系统维护 (Cache / `:zap` Leftovers / Services / Doctor)

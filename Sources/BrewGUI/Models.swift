@@ -6,7 +6,7 @@ public enum AppConstants {
         if let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !shortVer.isEmpty {
             return shortVer
         }
-        return "3.2.261121"
+        return "3.3.261214"
     }()
     public static let githubVersionJSONURL = "https://github.com/cfqbridge/BrewGUI/releases/latest/download/version.json"
     public static let githubMirrorPrefix = "https://ghfast.top/"
@@ -955,6 +955,7 @@ public enum TaskOutcomeAction: Equatable, Sendable {
     case retryTasks
     case openTerminalLog
     case openAppManagementSettings
+    case openTapManagement
 }
 
 public struct TaskOutcomeFeedback: Identifiable, Equatable, Sendable {

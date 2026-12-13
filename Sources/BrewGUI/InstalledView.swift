@@ -35,6 +35,9 @@ public struct InstalledView: View {
             if !store.showAllDependencies && !pkg.isTopLevel {
                 return false
             }
+            if store.onlyThirdPartyTaps {
+                guard let tap = pkg.tap, !tap.isEmpty else { return false }
+            }
             switch store.installedCategory {
             case .all:
                 break
@@ -88,11 +91,20 @@ public struct InstalledView: View {
                         tr("显示底层运行依赖库", "顯示底層執行依賴函式庫", "Show Underlying Libraries"),
                         isOn: $store.showAllDependencies
                     )
+
+                    Divider()
+
+                    Toggle(
+                        store.thirdPartyInstalledCount > 0
+                            ? tr("仅看第三方源软件 (\(store.thirdPartyInstalledCount) 款)", "僅看第三方源軟體 (\(store.thirdPartyInstalledCount) 款)", "Third-Party Taps Only (\(store.thirdPartyInstalledCount))")
+                            : tr("仅看第三方源软件", "僅看第三方源軟體", "Third-Party Taps Only"),
+                        isOn: $store.onlyThirdPartyTaps
+                    )
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
                         Text(tr("筛选选项", "篩選選項", "Options"))
-                        if store.includeGreedyOutdated || store.showAllDependencies {
+                        if store.includeGreedyOutdated || store.showAllDependencies || store.onlyThirdPartyTaps {
                             Circle()
                                 .fill(Color.accentColor)
                                 .frame(width: 6, height: 6)
@@ -160,6 +172,24 @@ public struct InstalledView: View {
                 }
 
                 Spacer()
+
+                if store.onlyThirdPartyTaps {
+                    Button {
+                        store.onlyThirdPartyTaps = false
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(tr("仅第三方源", "僅第三方源", "3rd-Party Only"))
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.indigo.opacity(0.14))
+                        .foregroundStyle(.indigo)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if !store.includeGreedyOutdated && store.greedyOnlyOutdatedCount > 0 {
                     Button {

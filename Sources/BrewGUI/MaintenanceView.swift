@@ -1020,6 +1020,35 @@ public struct MaintenanceView: View {
                         .disabled(!store.newTapInput.contains("/"))
                     }
 
+                    // Untrusted Tap Advisory Banner (Homebrew Tap Trust)
+                    if !store.untrustedTapRepositories.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(.orange)
+                            Text(
+                                tr(
+                                    "检测到 \(store.untrustedTapRepositories.count) 个未信任的第三方源，Homebrew 默认会忽略其中的软件。",
+                                    "偵測到 \(store.untrustedTapRepositories.count) 個未信任的第三方源，Homebrew 預設會忽略其中的軟體。",
+                                    "\(store.untrustedTapRepositories.count) untrusted third-party tap(s) are currently ignored by Homebrew."
+                                )
+                            )
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button {
+                                store.trustAllUntrustedTaps()
+                            } label: {
+                                Text(tr("全部信任", "全部信任", "Trust All"))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.mini)
+                        }
+                        .padding(9)
+                        .background(Color.orange.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+
                     // Current Taps List
                     if store.tappedRepositories.isEmpty {
                         HStack(spacing: 8) {
@@ -1037,15 +1066,38 @@ public struct MaintenanceView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(store.tappedRepositories, id: \.self) { repo in
                                     let isOfficial = repo.hasPrefix("homebrew/")
-                                    HStack {
-                                        Image(systemName: isOfficial ? "checkmark.seal.fill" : "shippingbox")
-                                            .foregroundStyle(isOfficial ? .teal : .blue)
+                                    let isUntrusted = !isOfficial && store.isTapUntrusted(repo)
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isOfficial ? "checkmark.seal.fill" : (isUntrusted ? "exclamationmark.shield.fill" : "shippingbox"))
+                                            .foregroundStyle(isOfficial ? .teal : (isUntrusted ? .orange : .blue))
                                         Text(repo)
                                             .font(.system(.callout, design: .monospaced))
                                             .lineLimit(1)
-                                        Spacer()
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 4)
                                         if isOfficial {
                                             BadgeView(text: tr("官方源", "官方源", "Official"), color: .teal)
+                                        } else if isUntrusted {
+                                            BadgeView(text: tr("未信任", "未信任", "Untrusted"), color: .orange)
+                                            Button {
+                                                store.trustTap(repo)
+                                            } label: {
+                                                Text(tr("信任", "信任", "Trust"))
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .tint(.orange)
+                                            .controlSize(.mini)
+                                            .help(tr("执行 brew trust --tap \(repo) 信任该第三方源", "執行 brew trust --tap \(repo) 信任該第三方源", "Run brew trust --tap \(repo)"))
+                                        } else if store.supportsTapTrust {
+                                            BadgeView(text: tr("已信任", "已信任", "Trusted"), color: .teal)
+                                            Button {
+                                                store.untrustTap(repo)
+                                            } label: {
+                                                Image(systemName: "shield.slash")
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .help(tr("执行 brew untrust --tap \(repo) 取消信任", "執行 brew untrust --tap \(repo) 取消信任", "Run brew untrust --tap \(repo)"))
                                         }
                                         Button(role: .destructive) {
                                             store.removeTap(repo)

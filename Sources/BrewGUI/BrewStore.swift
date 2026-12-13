@@ -57,6 +57,7 @@ public final class BrewStore: ObservableObject {
     @Published public var installedSearchText: String = ""
     @Published public var installedCategory: InstalledFilterCategory = .all
     @Published public var showAllDependencies: Bool = false
+    @Published public var onlyThirdPartyTaps: Bool = false
     @Published public var includeGreedyOutdated: Bool = false {
         didSet {
             guard !isInitializingPreferences else { return }
@@ -158,6 +159,8 @@ public final class BrewStore: ObservableObject {
     @Published public var isLoadingServices: Bool = false
     @Published public var doctorState: BrewDoctorState = .idle
     @Published public var tappedRepositories: [String] = []
+    @Published public var untrustedTapRepositories: Set<String> = []
+    @Published public var supportsTapTrust: Bool = false
     @Published public var isLoadingTaps: Bool = false
     @Published public var newTapInput: String = ""
     @Published public var isProcessingQueue: Bool = false
@@ -230,6 +233,13 @@ public final class BrewStore: ObservableObject {
 
     public var greedyOnlyOutdatedCount: Int {
         installedPackages.filter { $0.isGreedyOutdated }.count
+    }
+
+    public var thirdPartyInstalledCount: Int {
+        installedPackages.filter { pkg in
+            guard let tap = pkg.tap, !tap.isEmpty else { return false }
+            return showAllDependencies || pkg.isTopLevel
+        }.count
     }
 
     public var activeAdoptCandidates: [AdoptCandidate] {
@@ -2572,11 +2582,42 @@ public final class BrewStore: ObservableObject {
         }
     }
 
+    private struct BrewTapInfoRecord: Decodable {
+        let name: String
+        let official: Bool?
+        let trusted: Bool?
+    }
+
+    public func isTapUntrusted(_ tapName: String?) -> Bool {
+        guard let tapName, !tapName.isEmpty else { return false }
+        return untrustedTapRepositories.contains(tapName.lowercased())
+    }
+
     public func refreshTaps() async {
         isLoadingTaps = true
         defer { isLoadingTaps = false }
 
         do {
+            let (jsonOut, _, jsonExit) = try await BrewCommandRunner.shared.runCapture(arguments: ["tap-info", "--json", "--installed"])
+            if jsonExit == 0,
+               let records = try? JSONDecoder().decode([BrewTapInfoRecord].self, from: jsonOut) {
+                let taps = records
+                    .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && $0.contains("/") }
+                let hasTrustField = records.contains { $0.trusted != nil }
+                let untrusted = Set(
+                    records.compactMap { rec -> String? in
+                        guard rec.official != true, rec.trusted == false else { return nil }
+                        let name = rec.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        return name.isEmpty ? nil : name
+                    }
+                )
+                self.tappedRepositories = taps.sorted()
+                self.supportsTapTrust = hasTrustField
+                self.untrustedTapRepositories = untrusted
+                return
+            }
+
             let (out, _, exitCode) = try await BrewCommandRunner.shared.runCapture(arguments: ["tap"])
             guard exitCode == 0 else { return }
             let text = String(data: out, encoding: .utf8) ?? ""
@@ -2585,8 +2626,10 @@ public final class BrewStore: ObservableObject {
                 .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0.contains("/") }
             self.tappedRepositories = taps.sorted()
+            self.untrustedTapRepositories = []
         } catch {
             self.tappedRepositories = []
+            self.untrustedTapRepositories = []
         }
     }
 
@@ -2599,6 +2642,31 @@ public final class BrewStore: ObservableObject {
             arguments: ["tap", repo],
             rebuildCatalogAfter: true
         )
+    }
+
+    public func trustTap(_ repo: String) {
+        let clean = Self.sanitizeTapRepoInput(repo)
+        guard !clean.isEmpty, clean.contains("/") else { return }
+        enqueueTask(
+            title: tr("信任第三方源 \(clean)", "信任第三方源 \(clean)", "Trust Tap \(clean)"),
+            arguments: ["trust", "--tap", clean]
+        )
+    }
+
+    public func untrustTap(_ repo: String) {
+        let clean = Self.sanitizeTapRepoInput(repo)
+        guard !clean.isEmpty, clean.contains("/") else { return }
+        enqueueTask(
+            title: tr("取消信任第三方源 \(clean)", "取消信任第三方源 \(clean)", "Untrust Tap \(clean)"),
+            arguments: ["untrust", "--tap", clean]
+        )
+    }
+
+    public func trustAllUntrustedTaps() {
+        let targets = tappedRepositories.filter { isTapUntrusted($0) }
+        for repo in targets {
+            trustTap(repo)
+        }
     }
 
     public func removeTap(_ repo: String) {
@@ -2705,7 +2773,7 @@ public final class BrewStore: ObservableObject {
             let names = outdatedFormulae.map(\.name)
             let preview = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? tr(" 等", " 等", "…") : "")
             enqueueTask(
-                title: tr("升级 \(names.count) 个 Formula (\(preview))", "升級 \(names.count) 個 Formula (\(preview))", "Upgrade \(names.count) Formulae (\(preview))"),
+                title: tr("升级 \(names.count) 个命令行工具 (\(preview))", "升級 \(names.count) 個命令列工具 (\(preview))", "Upgrade \(names.count) CLI tools (\(preview))"),
                 arguments: ["upgrade", "--formula"] + names
             )
         }
@@ -2789,6 +2857,9 @@ public final class BrewStore: ObservableObject {
     }
 
     public func installCatalogEntry(_ entry: CatalogEntry, forceOverwrite: Bool = false) {
+        if let tap = entry.tap, isTapUntrusted(tap) {
+            trustTap(tap)
+        }
         var args = entry.type == .cask
             ? ["install", "--cask"]
             : ["install", "--formula"]
@@ -2798,7 +2869,7 @@ public final class BrewStore: ObservableObject {
         args.append(entry.qualifiedName)
         enqueueTask(
             title: forceOverwrite
-                ? tr("接管并升级 \(entry.displayName) (--force)", "接管並升級 \(entry.displayName) (--force)", "Adopt & upgrade \(entry.displayName) (--force)")
+                ? tr("接管并升级 \(entry.displayName)", "接管並升級 \(entry.displayName)", "Adopt & upgrade \(entry.displayName)")
                 : "\(tr("安装", "安裝", "Install")) \(entry.displayName)",
             arguments: args,
             appBundlesToQuit: (entry.type == .cask && forceOverwrite) ? entry.appBundles : [],
@@ -3292,6 +3363,9 @@ public final class BrewStore: ObservableObject {
             // Refresh only the fast, essential package & cache state before releasing the queue lock
             await refreshInstalled()
             scanCachedDownloads()
+            if succeededTasks.contains(where: { ["tap", "untap", "trust", "untrust"].contains($0.arguments.first ?? "") }) {
+                await refreshTaps()
+            }
 
             // If user enqueued new tasks while `refreshInstalled()` was running, consume them immediately instead of stranding them in `taskQueue`
             if !taskQueue.isEmpty && !stopAllRequested {
@@ -3518,6 +3592,9 @@ public final class BrewStore: ObservableObject {
             }
         case .openAppManagementSettings:
             openSystemAppManagementSettings()
+        case .openTapManagement:
+            selectedTab = .maintenance
+            maintenanceSubTab = .doctorAndTaps
         }
     }
 
@@ -3629,6 +3706,12 @@ public final class BrewStore: ObservableObject {
             return (
                 tr("应用程序目录中已存在同名软件，可使用「升级并接管」覆盖安装", "應用程式目錄中已存在同名軟體，可使用「升級並接管」覆蓋安裝", "An app with the same name already exists in /Applications."),
                 .openTerminalLog
+            )
+        }
+        if lower.contains("tap trust is required") || lower.contains("taps are not trusted") || lower.contains("is not trusted") {
+            return (
+                tr("第三方软件源尚未信任，Homebrew 已拦截加载。请先信任该源后重试", "第三方軟體源尚未信任，Homebrew 已攔截載入。請先信任該源後重試", "Third-party Tap is not trusted yet. Trust the Tap in Maintenance → Doctor & Taps and retry."),
+                .openTapManagement
             )
         }
         return (

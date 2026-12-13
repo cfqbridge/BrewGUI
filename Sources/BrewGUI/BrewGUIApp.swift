@@ -1474,6 +1474,7 @@ public struct BrewGUIApp: App {
                 }
                 print("Background Services (brew services): \(s.brewServices.count) (Running: \(s.runningServicesCount))")
                 print("Tapped Repositories (brew tap): \(s.tappedRepositories.count) (\(s.tappedRepositories.joined(separator: ", ")))")
+                print("Tap Trust Supported: \(s.supportsTapTrust), Untrusted Taps: \(s.untrustedTapRepositories.count) (\(s.untrustedTapRepositories.sorted().joined(separator: ", ")))")
                 print("Chinese Search Index: \(ChineseSearchIndex.curated.count) curated packages")
                 for kw in ["截图", "解压", "播放器", "翻译"] {
                     let topHits = s.catalogEntries.compactMap { entry -> (String, Int)? in
