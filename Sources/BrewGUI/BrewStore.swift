@@ -155,6 +155,9 @@ public final class BrewStore: ObservableObject {
     @Published public var isScanningOrphans: Bool = false
     @Published public var appLeftovers: [AppLeftoverItem] = []
     @Published public var isScanningLeftovers: Bool = false
+    @Published public var hasScannedLeftovers: Bool = false
+    @Published public var ignoredLeftoverPaths: Set<String> = []
+    @Published public var showIgnoredLeftoversSection: Bool = false
     @Published public var brewServices: [BrewServiceItem] = []
     @Published public var isLoadingServices: Bool = false
     @Published public var doctorState: BrewDoctorState = .idle
@@ -201,6 +204,7 @@ public final class BrewStore: ObservableObject {
         let isSilent = CommandLine.arguments.contains("--silent")
         BrewCommandRunner.appendToDiskLog("\n=== [\(startStamp)] BrewGUI v\(AppConstants.versionString) Started (brew: \(brewPath), silent: \(isSilent)) ===\n")
         loadIgnoredAdoptTokens()
+        loadIgnoredLeftoverPaths()
         loadMenuBarPreferences()
         if !CommandLine.arguments.contains("--export-screenshots") && !CommandLine.arguments.contains("--self-test") {
             NotificationCenter.default.addObserver(
@@ -1227,6 +1231,48 @@ public final class BrewStore: ObservableObject {
         try? BrewCommandRunner.appSupportDirectory().appendingPathComponent("ignored_adopt.json")
     }
 
+    private var ignoredLeftoversFileURL: URL? {
+        try? BrewCommandRunner.appSupportDirectory().appendingPathComponent("ignored_leftovers.json")
+    }
+
+    private func loadIgnoredLeftoverPaths() {
+        guard let url = ignoredLeftoversFileURL,
+              let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([String].self, from: data) else {
+            return
+        }
+        self.ignoredLeftoverPaths = Set(list)
+    }
+
+    private func saveIgnoredLeftoverPaths() {
+        guard let url = ignoredLeftoversFileURL else { return }
+        if let data = try? JSONEncoder().encode(Array(ignoredLeftoverPaths).sorted()) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    public func ignoreLeftover(_ item: AppLeftoverItem) {
+        ignoredLeftoverPaths.insert(item.displayPath)
+        saveIgnoredLeftoverPaths()
+        appLeftovers.removeAll { $0.displayPath == item.displayPath }
+    }
+
+    public func unignoreLeftover(path: String) {
+        ignoredLeftoverPaths.remove(path)
+        saveIgnoredLeftoverPaths()
+        if hasScannedLeftovers {
+            Task { await scanAppLeftovers() }
+        }
+    }
+
+    public func clearIgnoredLeftovers() {
+        ignoredLeftoverPaths.removeAll()
+        saveIgnoredLeftoverPaths()
+        if hasScannedLeftovers {
+            Task { await scanAppLeftovers() }
+        }
+    }
+
     private func loadIgnoredAdoptTokens() {
         guard let url = ignoredAdoptFileURL,
               let data = try? Data(contentsOf: url),
@@ -1293,7 +1339,6 @@ public final class BrewStore: ObservableObject {
         }
         scanCachedDownloads()
         recomputeAdoptCandidates()
-        await scanAppLeftovers()
         probeOutdatedPackageSizes()
         if !batchInputText.isEmpty {
             parseBatchInput()
@@ -2249,6 +2294,7 @@ public final class BrewStore: ObservableObject {
         let localAppsLower = Set(localApplicationsSet.map { $0.lowercased() })
         let localAppBaseNamesLower = Set(localAppsLower.map { ($0 as NSString).deletingPathExtension })
         let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier?.lowercased() })
+        let ignoredPaths = ignoredLeftoverPaths
         let homePath = FileManager.default.homeDirectoryForCurrentUser.path
 
         let foundItems = await Task.detached(priority: .utility) { () -> [AppLeftoverItem] in
@@ -2284,6 +2330,9 @@ public final class BrewStore: ObservableObject {
 
             var results: [AppLeftoverItem] = []
             for (displayPath, owners) in pathOwners {
+                if ignoredPaths.contains(displayPath) {
+                    continue
+                }
                 let lowerPath = displayPath.lowercased()
                 if lowerPath.contains("brewgui")
                     || lowerPath.contains("local.orca.brewgui")
@@ -2297,17 +2346,23 @@ public final class BrewStore: ObservableObject {
                     continue
                 }
 
-                // 2. If ANY owning Cask (including @beta/@cn/-classic variants or :pkg installers) is installed via Homebrew or present in /Applications, skip!
+                // 2. If ANY owning Cask (including @beta/@cn/-classic/-app/-cli/-desktop/-gui variants or :pkg installers) is installed via Homebrew or present in /Applications, skip!
                 let isAnyOwnerInstalled = owners.contains { owner in
                     let ownerTokenLower = owner.name.lowercased()
                     if installedTokens.contains(ownerTokenLower) {
                         return true
                     }
-                    let baseToken = ownerTokenLower
-                        .replacingOccurrences(of: "-classic", with: "")
-                        .replacingOccurrences(of: "-cli", with: "")
-                        .split(separator: "@").first.map(String.init) ?? ownerTokenLower
-                    if installedTokens.contains(baseToken) {
+                    let withoutVersion = ownerTokenLower.split(separator: "@").first.map(String.init) ?? ownerTokenLower
+                    let strippedSuffixes = ["-classic", "-cli", "-app", "-desktop", "-gui"]
+                    var baseToken = withoutVersion
+                    for suffix in strippedSuffixes where baseToken.hasSuffix(suffix) {
+                        baseToken = String(baseToken.dropLast(suffix.count))
+                    }
+                    if installedTokens.contains(baseToken)
+                        || installedTokens.contains("\(baseToken)-cli")
+                        || installedTokens.contains("\(baseToken)-app")
+                        || installedTokens.contains("\(baseToken)-desktop")
+                        || installedTokens.contains("\(baseToken)-gui") {
                         return true
                     }
                     for bundle in owner.appBundles {
@@ -2350,7 +2405,7 @@ public final class BrewStore: ObservableObject {
                         fullPath: fullPath,
                         sizeBytes: bytes,
                         modifiedAt: mtime,
-                        isSelected: true
+                        isSelected: false
                     )
                 )
             }
@@ -2360,6 +2415,7 @@ public final class BrewStore: ObservableObject {
         }.value
 
         self.appLeftovers = foundItems
+        self.hasScannedLeftovers = true
     }
 
     nonisolated private static func measureFileOrDirectorySize(atPath path: String) -> (Int64, Date) {
@@ -3398,8 +3454,6 @@ public final class BrewStore: ObservableObject {
             await self.refreshServices()
             guard !Task.isCancelled else { return }
             await self.refreshTaps()
-            guard !Task.isCancelled else { return }
-            await self.scanAppLeftovers()
             guard !Task.isCancelled else { return }
             if self.pendingCatalogRebuildAfterMaintenance {
                 self.pendingCatalogRebuildAfterMaintenance = false

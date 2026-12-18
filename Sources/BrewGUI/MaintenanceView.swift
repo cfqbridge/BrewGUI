@@ -76,9 +76,6 @@ public struct MaintenanceView: View {
         .onAppear {
             guard !WindowPolicyManager.isCLIMode else { return }
             store.scanCachedDownloads()
-            if store.appLeftovers.isEmpty && !store.isScanningLeftovers {
-                Task { await store.scanAppLeftovers() }
-            }
         }
     }
 
@@ -157,7 +154,6 @@ public struct MaintenanceView: View {
                     store.scanCachedDownloads()
                     Task {
                         await store.scanOrphanFormulae()
-                        await store.scanAppLeftovers()
                     }
                 } label: {
                     Label(tr("重新扫描", "重新掃描", "Rescan"), systemImage: "arrow.clockwise")
@@ -471,7 +467,12 @@ public struct MaintenanceView: View {
                 Button {
                     Task { await store.scanAppLeftovers() }
                 } label: {
-                    Label(tr("重新扫描", "重新掃描", "Rescan"), systemImage: "arrow.clockwise")
+                    Label(
+                        store.hasScannedLeftovers
+                            ? tr("重新扫描", "重新掃描", "Rescan")
+                            : tr("开始扫描", "開始掃描", "Scan Now"),
+                        systemImage: store.hasScannedLeftovers ? "arrow.clockwise" : "magnifyingglass"
+                    )
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -516,6 +517,35 @@ public struct MaintenanceView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !store.hasScannedLeftovers && store.appLeftovers.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "magnifyingglass.circle")
+                        .font(.system(size: 44))
+                        .foregroundStyle(.purple)
+                    Text(tr("按需扫描已卸载软件残留", "按需掃描已解除安裝軟體殘留", "On-Demand Leftover Scan"))
+                        .font(.headline)
+                    Text(
+                        tr(
+                            "为避免误判共享目录与无谓磁盘扫描，本页不会在启动时自动运行。点击下方按钮手动扫描 `~/Library` 残留，结果默认不勾选，可逐项确认或忽略。",
+                            "為避免誤判共享目錄與無謂磁碟掃描，本頁不會在啟動時自動執行。點擊下方按鈕手動掃描 `~/Library` 殘留，結果預設不勾選，可逐項確認或忽略。",
+                            "To avoid unnecessary disk I/O and shared-folder false positives, leftover scanning runs only on demand. Results start unchecked so you can review or ignore items safely."
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+                    Button {
+                        Task { await store.scanAppLeftovers() }
+                    } label: {
+                        Label(tr("开始扫描卸载残留", "開始掃描殘留目錄", "Scan for Leftovers"), systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .controlSize(.regular)
+                }
+                .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.appLeftovers.isEmpty {
                 VStack(spacing: 12) {
@@ -577,6 +607,15 @@ public struct MaintenanceView: View {
                         )
 
                         Button {
+                            store.ignoreLeftover(item)
+                        } label: {
+                            Image(systemName: "eye.slash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(tr("忽略此路径，后续扫描不再提示", "忽略此路徑，後續掃描不再提示", "Ignore this path in future scans"))
+
+                        Button {
                             store.revealLeftoverInFinder(item)
                         } label: {
                             Image(systemName: "magnifyingglass.circle")
@@ -588,6 +627,54 @@ public struct MaintenanceView: View {
                     .padding(.vertical, 3)
                 }
                 .listStyle(.inset)
+            }
+
+            if !store.ignoredLeftoverPaths.isEmpty {
+                Divider()
+                DisclosureGroup(isExpanded: $store.showIgnoredLeftoversSection) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(store.ignoredLeftoverPaths).sorted(), id: \.self) { path in
+                            HStack(spacing: 8) {
+                                Image(systemName: "eye.slash")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(path)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button(tr("恢复显示", "恢復顯示", "Restore")) {
+                                    store.unignoreLeftover(path: path)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    HStack {
+                        Text(
+                            tr(
+                                "已忽略的路径 (\(store.ignoredLeftoverPaths.count))",
+                                "已忽略的路徑 (\(store.ignoredLeftoverPaths.count))",
+                                "Ignored Paths (\(store.ignoredLeftoverPaths.count))"
+                            )
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(tr("全部恢复", "全部恢復", "Restore All")) {
+                            store.clearIgnoredLeftovers()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
             }
         }
     }
