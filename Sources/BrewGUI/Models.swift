@@ -6,9 +6,10 @@ public enum AppConstants {
         if let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !shortVer.isEmpty {
             return shortVer
         }
-        return "3.4.261218"
+        return "3.5.261224"
     }()
     public static let githubVersionJSONURL = "https://github.com/cfqbridge/BrewGUI/releases/latest/download/version.json"
+    public static let officialSiteVersionJSONURL = "https://brewgui.uhsn.uk/version.json"
     public static let githubMirrorPrefix = "https://ghfast.top/"
 
     public static func formatBytes(_ bytes: Int64) -> String {
@@ -294,6 +295,29 @@ public struct BrewPackage: Identifiable, Hashable, Sendable {
             return false
         }
         return actual.compare(recordedPrimary, options: .numeric) == .orderedAscending
+    }
+
+    /// True when an app's on-disk Info.plist version is newer than Homebrew Caskroom's recorded version (self-updated in-app)
+    public var isSelfUpdatedAheadOfBrew: Bool {
+        guard type == .cask,
+              let actual = actualBundleVersion, !actual.isEmpty,
+              let recorded = installedVersion, !recorded.isEmpty else {
+            return false
+        }
+        let recordedPrimary = recorded.split(separator: ",").first.map(String.init) ?? recorded
+        if recordedPrimary == actual
+            || recordedPrimary.hasPrefix(actual + ".")
+            || recordedPrimary.hasPrefix(actual + "-")
+            || recordedPrimary.hasPrefix(actual + "_")
+            || actual.hasPrefix(recordedPrimary + ".") {
+            return false
+        }
+        return recordedPrimary.compare(actual, options: .numeric) == .orderedAscending
+    }
+
+    /// Preferred version string for UI display (prefers newer on-disk bundle version over stale Caskroom version)
+    public var displayInstalledVersion: String? {
+        isSelfUpdatedAheadOfBrew ? actualBundleVersion : installedVersion
     }
 }
 
@@ -614,7 +638,7 @@ struct AnyCodable: Decodable {
 // MARK: - Local Metadata Index Model
 
 public struct CatalogEntry: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { "\(type.rawValue):\(name)" }
+    public var id: String { "\(type.rawValue):\(qualifiedName)" }
     public let name: String
     public let displayName: String
     public let type: PackageType
@@ -994,6 +1018,7 @@ public struct InspectedPackageTarget: Identifiable, Equatable, Sendable {
     public let desc: String
     public let homepage: String
     public let installedVersion: String?
+    public let isSelfUpdatedAheadOfBrew: Bool
     public let latestVersion: String
     public let tap: String?
     public let appBundles: [String]
@@ -1011,7 +1036,8 @@ public struct InspectedPackageTarget: Identifiable, Equatable, Sendable {
         self.type = pkg.type
         self.desc = pkg.desc
         self.homepage = pkg.homepage
-        self.installedVersion = pkg.installedVersion
+        self.installedVersion = pkg.displayInstalledVersion
+        self.isSelfUpdatedAheadOfBrew = pkg.isSelfUpdatedAheadOfBrew
         self.latestVersion = pkg.latestVersion
         self.tap = pkg.tap
         self.appBundles = pkg.appBundles
@@ -1030,7 +1056,8 @@ public struct InspectedPackageTarget: Identifiable, Equatable, Sendable {
         self.type = entry.type
         self.desc = entry.desc
         self.homepage = entry.homepage
-        self.installedVersion = installedPkg?.installedVersion
+        self.installedVersion = installedPkg?.displayInstalledVersion
+        self.isSelfUpdatedAheadOfBrew = installedPkg?.isSelfUpdatedAheadOfBrew ?? false
         self.latestVersion = entry.version.isEmpty ? (installedPkg?.latestVersion ?? "") : entry.version
         self.tap = entry.tap ?? installedPkg?.tap
         self.appBundles = !entry.appBundles.isEmpty ? entry.appBundles : (installedPkg?.appBundles ?? [])

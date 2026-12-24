@@ -14,6 +14,7 @@ public final class BrewStore: ObservableObject {
     }
     @Published public var catalogEntries: [CatalogEntry] = [] {
         didSet {
+            rebuildFeaturedShowcaseEntries()
             recomputeSearchResults()
         }
     }
@@ -158,6 +159,7 @@ public final class BrewStore: ObservableObject {
     @Published public var hasScannedLeftovers: Bool = false
     @Published public var ignoredLeftoverPaths: Set<String> = []
     @Published public var showIgnoredLeftoversSection: Bool = false
+    @Published public var confirmPermanentDeleteLeftovers: Bool = false
     @Published public var brewServices: [BrewServiceItem] = []
     @Published public var isLoadingServices: Bool = false
     @Published public var doctorState: BrewDoctorState = .idle
@@ -195,6 +197,7 @@ public final class BrewStore: ObservableObject {
     private var lastValidDownloadTime: Date?
     private var smoothedSpeedBytesPerSec: Double = 0
     private var postQueueMaintenanceTask: Task<Void, Never>?
+    private var batchParseDebounceTask: Task<Void, Never>?
     private var pendingCatalogRebuildAfterMaintenance: Bool = false
 
     private init() {
@@ -392,27 +395,15 @@ public final class BrewStore: ObservableObject {
             try? fm.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)
         }
 
-        let plistContent = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Label</key>
-            <string>local.orca.BrewGUI</string>
-            <key>ProgramArguments</key>
-            <array>
-                <string>\(targetExec)</string>
-                <string>--silent</string>
-            </array>
-            <key>RunAtLoad</key>
-            <true/>
-            <key>ProcessType</key>
-            <string>Interactive</string>
-        </dict>
-        </plist>
-        """
+        let plistDict: [String: Any] = [
+            "Label": "local.orca.BrewGUI",
+            "ProgramArguments": [targetExec, "--silent"],
+            "RunAtLoad": true,
+            "ProcessType": "Interactive"
+        ]
         do {
-            try plistContent.write(to: plistURL, atomically: true, encoding: .utf8)
+            let plistData = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .xml, options: 0)
+            try plistData.write(to: plistURL, options: .atomic)
             BrewCommandRunner.appendToDiskLog("[Preferences] Enabled silent LaunchAtLogin -> \(targetExec) --silent\n")
         } catch {
             BrewCommandRunner.appendToDiskLog("[Preferences] Failed to write LaunchAgent plist: \(error.localizedDescription)\n")
@@ -610,8 +601,20 @@ public final class BrewStore: ObservableObject {
             }
 
             let fm = FileManager.default
-            let sudoWrapperPath = "/tmp/brewgui_sudo_askpass_wrapper.sh"
-            let installerScriptPath = "/tmp/brewgui_homebrew_install.sh"
+            guard let appSupportDir = try? BrewCommandRunner.appSupportDirectory() else {
+                let errMsg = tr("无法访问应用私有目录", "無法存取應用私有目錄", "Failed to access app support directory")
+                homebrewInstallState = .failed(errMsg)
+                return
+            }
+            let scriptsDir = appSupportDir.appendingPathComponent("scripts", isDirectory: true)
+            try? fm.createDirectory(at: scriptsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let runToken = UUID().uuidString.prefix(8)
+            let sudoWrapperPath = scriptsDir.appendingPathComponent("sudo_askpass_\(runToken).sh").path
+            let installerScriptPath = scriptsDir.appendingPathComponent("homebrew_install_\(runToken).sh").path
+            defer {
+                try? fm.removeItem(atPath: installerScriptPath)
+                try? fm.removeItem(atPath: sudoWrapperPath)
+            }
 
             do {
                 let wrapperContent = """
@@ -745,7 +748,7 @@ public final class BrewStore: ObservableObject {
 
         let candidateURLs = [
             AppConstants.githubVersionJSONURL,
-            AppConstants.githubMirrorPrefix + AppConstants.githubVersionJSONURL
+            AppConstants.officialSiteVersionJSONURL
         ]
 
         var fetchedInfo: RemoteVersionInfo? = nil
@@ -843,25 +846,44 @@ public final class BrewStore: ObservableObject {
 
             selfUpdateState = .verifyingAndInstalling(remote)
 
-            // Verify SHA256 checksum
+            // Verify SHA256 checksum (mandatory 64-char hex digest — never bypass empty checksum)
             let digest = SHA256.hash(data: dmgData)
             let calculatedSHA256 = digest.map { String(format: "%02x", $0) }.joined().lowercased()
             let expectedSHA256 = remote.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-            if !expectedSHA256.isEmpty && calculatedSHA256 != expectedSHA256 {
-                let msg = tr("SHA256 校验失败，已中止更新", "SHA256 校驗失敗，已中止更新", "SHA256 mismatch, update aborted")
+            let isValidHexSHA256 = expectedSHA256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+            guard isValidHexSHA256, calculatedSHA256 == expectedSHA256 else {
+                let msg = isValidHexSHA256
+                    ? tr("SHA256 校验失败，已中止更新", "SHA256 校驗失敗，已中止更新", "SHA256 mismatch, update aborted")
+                    : tr("更新清单缺少有效的 SHA256 校验值，已中止更新", "更新清單缺少有效的 SHA256 校驗值，已中止更新", "Missing valid SHA256 checksum in manifest, update aborted")
                 selfUpdateState = .failed(msg)
                 appendLog("[SelfUpdate] ✗ \(msg) (expected: \(expectedSHA256), actual: \(calculatedSHA256))\n")
+                return
+            }
+
+            let safeVersion = remote.version.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard safeVersion.range(of: "^[0-9A-Za-z._-]+$", options: .regularExpression) != nil else {
+                let msg = tr("更新版本号格式异常，已中止更新", "更新版本號格式異常，已中止更新", "Invalid version string, update aborted")
+                selfUpdateState = .failed(msg)
+                appendLog("[SelfUpdate] ✗ \(msg): \(remote.version)\n")
                 return
             }
 
             appendLog("[SelfUpdate] ✓ SHA256 \(tr("校验通过", "校驗通過", "verified")) (\(calculatedSHA256.prefix(12))…)\n")
 
             let fm = FileManager.default
-            let dmgURL = URL(fileURLWithPath: "/tmp/BrewGUI-Update-\(remote.version).dmg")
-            let mountDir = "/tmp/BrewGUI_Mount_\(UUID().uuidString.prefix(8))"
+            guard let appSupportDir = try? BrewCommandRunner.appSupportDirectory() else {
+                let msg = tr("无法访问应用私有目录", "無法存取應用私有目錄", "Failed to access app support directory")
+                selfUpdateState = .failed(msg)
+                return
+            }
+            let updatesDir = appSupportDir.appendingPathComponent("updates", isDirectory: true)
+            let token = UUID().uuidString.prefix(8)
+            let dmgURL = updatesDir.appendingPathComponent("BrewGUI-Update-\(safeVersion)-\(token).dmg")
+            let mountDir = updatesDir.appendingPathComponent("mount_\(token)", isDirectory: true).path
 
             do {
+                try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try? fm.removeItem(at: dmgURL)
                 try dmgData.write(to: dmgURL, options: .atomic)
                 try fm.createDirectory(atPath: mountDir, withIntermediateDirectories: true)
@@ -874,6 +896,15 @@ public final class BrewStore: ObservableObject {
 
                 let mountedAppPath = "\(mountDir)/BrewGUI.app"
                 guard attachProc.terminationStatus == 0, fm.fileExists(atPath: mountedAppPath) else {
+                    if attachProc.terminationStatus == 0 {
+                        let detachProc = Process()
+                        detachProc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                        detachProc.arguments = ["detach", mountDir, "-force"]
+                        try? detachProc.run()
+                        detachProc.waitUntilExit()
+                    }
+                    try? fm.removeItem(atPath: mountDir)
+                    try? fm.removeItem(at: dmgURL)
                     let msg = tr("挂载更新镜像失败", "掛載更新映像失敗", "Failed to mount update DMG")
                     selfUpdateState = .failed(msg)
                     appendLog("[SelfUpdate] ✗ \(msg)\n")
@@ -889,30 +920,35 @@ public final class BrewStore: ObservableObject {
                 }()
 
                 let currentPID = ProcessInfo.processInfo.processIdentifier
-                let updaterScriptPath = "/tmp/brewgui_apply_update.sh"
+                let updaterScriptPath = updatesDir.appendingPathComponent("apply_update_\(token).sh").path
                 let scriptContent = """
                 #!/bin/zsh
+                TARGET_PID="$1"
+                TARGET_APP="$2"
+                MOUNTED_APP="$3"
+                MOUNT_DIR="$4"
+                DMG_PATH="$5"
                 for i in {1..20}; do
-                    if ! kill -0 \(currentPID) 2>/dev/null; then
+                    if ! kill -0 "$TARGET_PID" 2>/dev/null; then
                         break
                     fi
                     sleep 0.2
                 done
-                rm -rf "\(targetAppPath)"
-                cp -R "\(mountedAppPath)" "\(targetAppPath)"
-                /usr/bin/xattr -cr "\(targetAppPath)" 2>/dev/null || true
-                /usr/bin/hdiutil detach "\(mountDir)" -force >/dev/null 2>&1 || true
-                rm -rf "\(mountDir)" "\(dmgURL.path)" "$0" 2>/dev/null || true
-                /usr/bin/open "\(targetAppPath)"
+                rm -rf -- "$TARGET_APP"
+                cp -R -- "$MOUNTED_APP" "$TARGET_APP"
+                /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
+                /usr/bin/hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+                rm -rf -- "$MOUNT_DIR" "$DMG_PATH" "$0" 2>/dev/null || true
+                /usr/bin/open "$TARGET_APP"
                 """
                 try scriptContent.write(toFile: updaterScriptPath, atomically: true, encoding: .utf8)
-                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: updaterScriptPath)
+                try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: updaterScriptPath)
 
                 appendLog("[SelfUpdate] \(tr("正在应用更新并重启 BrewGUI…", "正在套用更新並重啟 BrewGUI…", "Applying update and restarting BrewGUI…"))\n")
 
                 let launcher = Process()
                 launcher.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-                launcher.arguments = ["/bin/zsh", updaterScriptPath]
+                launcher.arguments = ["/bin/zsh", updaterScriptPath, "\(currentPID)", targetAppPath, mountedAppPath, mountDir, dmgURL.path]
                 launcher.standardOutput = FileHandle.nullDevice
                 launcher.standardError = FileHandle.nullDevice
                 try launcher.run()
@@ -932,11 +968,17 @@ public final class BrewStore: ObservableObject {
     public func exportInstalledCommands(twoLines: Bool) -> String {
         let formulae = installedPackages
             .filter { $0.type == .formula && $0.isTopLevel }
-            .map(\.name)
+            .map { pkg -> String in
+                if let tap = pkg.tap, !tap.isEmpty { return "\(tap)/\(pkg.name)" }
+                return pkg.name
+            }
             .sorted()
         let casks = installedPackages
-            .filter { $0.type == .cask }
-            .map(\.name)
+            .filter { $0.type == .cask && !$0.isAppBundleMissingOnDisk }
+            .map { pkg -> String in
+                if let tap = pkg.tap, !tap.isEmpty { return "\(tap)/\(pkg.name)" }
+                return pkg.name
+            }
             .sorted()
 
         if twoLines {
@@ -1001,7 +1043,8 @@ public final class BrewStore: ObservableObject {
         if !casks.isEmpty {
             lines.append("# Casks")
             for c in casks {
-                lines.append("cask \"\(c.name)\"")
+                let fullToken = (c.tap != nil && !c.tap!.isEmpty) ? "\(c.tap!)/\(c.name)" : c.name
+                lines.append("cask \"\(fullToken)\"")
             }
         }
 
@@ -1198,8 +1241,6 @@ public final class BrewStore: ObservableObject {
 
     public func saveBrewfileWithPanel() {
         let content = exportInstalledBrewfile()
-        batchInputText = content
-        parseBatchInput()
 
         let panel = NSSavePanel()
         panel.title = tr("保存 Brewfile", "儲存 Brewfile", "Save Brewfile")
@@ -1207,6 +1248,10 @@ public final class BrewStore: ObservableObject {
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
             try? content.write(to: url, atomically: true, encoding: .utf8)
+            if batchInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                batchInputText = content
+                parseBatchInput()
+            }
             batchExportCopiedMessage = tr("已保存 Brewfile 至 \(url.lastPathComponent)", "已儲存 Brewfile 至 \(url.lastPathComponent)", "Saved Brewfile to \(url.lastPathComponent)")
         }
     }
@@ -1626,6 +1671,45 @@ public final class BrewStore: ObservableObject {
         self.adoptCandidateByToken = map
     }
 
+    public func rebuildFeaturedShowcaseEntries() {
+        let curatedList = catalogEntries.filter { !$0.isDisabled && ChineseSearchIndex.curated[$0.nameLower] != nil }
+        let essentialOrder = [
+            "raycast", "iina", "keka", "pixpin", "bob", "appcleaner",
+            "obsidian", "stats", "rectangle", "localsend", "alt-tab", "maccy"
+        ]
+        let devAndAIOrder = [
+            "orbstack", "iterm2", "visual-studio-code", "ollama-app", "cherry-studio", "chatgpt",
+            "uv", "ripgrep", "lazygit", "ffmpeg", "yt-dlp", "gh"
+        ]
+        var byLower: [String: CatalogEntry] = [:]
+        for item in curatedList {
+            if byLower[item.nameLower] == nil || item.type == .cask {
+                byLower[item.nameLower] = item
+            }
+        }
+        var essentials = essentialOrder.compactMap { byLower[$0] }
+        if essentials.count < 8 {
+            let existing = Set(essentials.map(\.id))
+            essentials.append(contentsOf: curatedList.filter { !existing.contains($0.id) }.prefix(8 - essentials.count))
+        }
+        var devs = devAndAIOrder.compactMap { byLower[$0] }
+        if devs.count < 8 {
+            let existing = Set((essentials + devs).map(\.id))
+            devs.append(contentsOf: curatedList.filter { !existing.contains($0.id) }.prefix(8 - devs.count))
+        }
+        self.featuredEssentialEntries = essentials
+        self.featuredDeveloperEntries = devs
+    }
+
+    public func scheduleBatchInputParse() {
+        batchParseDebounceTask?.cancel()
+        batchParseDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self?.parseBatchInput()
+        }
+    }
+
     public func recomputeSearchResults() {
         guard catalogTypeFilter != .adoptable else {
             return
@@ -1651,34 +1735,8 @@ public final class BrewStore: ObservableObject {
             let curatedList = pool.filter { !$0.isDisabled && ChineseSearchIndex.curated[$0.nameLower] != nil }
             let others = pool.filter { !$0.isDisabled && ChineseSearchIndex.curated[$0.nameLower] == nil }
             self.filteredCatalogEntries = Array((curatedList + others).prefix(180))
-
-            if activeCategory == .all {
-                let essentialOrder = [
-                    "raycast", "iina", "keka", "pixpin", "bob", "appcleaner",
-                    "obsidian", "stats", "rectangle", "localsend", "alt-tab", "maccy"
-                ]
-                let devAndAIOrder = [
-                    "orbstack", "iterm2", "visual-studio-code", "ollama-app", "cherry-studio", "chatgpt",
-                    "uv", "ripgrep", "lazygit", "ffmpeg", "yt-dlp", "gh"
-                ]
-                var byLower: [String: CatalogEntry] = [:]
-                for item in curatedList {
-                    if byLower[item.nameLower] == nil || item.type == .cask {
-                        byLower[item.nameLower] = item
-                    }
-                }
-                var essentials = essentialOrder.compactMap { byLower[$0] }
-                if essentials.count < 8 {
-                    let existing = Set(essentials.map(\.id))
-                    essentials.append(contentsOf: curatedList.filter { !existing.contains($0.id) }.prefix(8 - essentials.count))
-                }
-                var devs = devAndAIOrder.compactMap { byLower[$0] }
-                if devs.count < 8 {
-                    let existing = Set((essentials + devs).map(\.id))
-                    devs.append(contentsOf: curatedList.filter { !existing.contains($0.id) }.prefix(8 - devs.count))
-                }
-                self.featuredEssentialEntries = essentials
-                self.featuredDeveloperEntries = devs
+            if activeCategory == .all && featuredEssentialEntries.isEmpty {
+                rebuildFeaturedShowcaseEntries()
             }
             return
         }
@@ -2341,8 +2399,8 @@ public final class BrewStore: ObservableObject {
                     continue
                 }
 
-                // 1. If the path matches the CFBundleIdentifier of any currently installed or running .app on disk, skip!
-                if installedBundleIDs.contains(where: { !$0.isEmpty && lowerPath.contains($0) }) {
+                // 1. If the path matches a qualified reverse-DNS CFBundleIdentifier of any currently installed or running .app on disk, skip!
+                if installedBundleIDs.contains(where: { $0.contains(".") && $0.count >= 5 && lowerPath.contains($0) }) {
                     continue
                 }
 
@@ -2475,6 +2533,7 @@ public final class BrewStore: ObservableObject {
         Task {
             let fm = FileManager.default
             var cleanedCount = 0
+            var failedTrashCount = 0
             var freedBytes: Int64 = 0
             var needsPrivilegedRemoval: [AppLeftoverItem] = []
             let stamp = Self.dateTimeFormatter.string(from: Date())
@@ -2491,24 +2550,24 @@ public final class BrewStore: ObservableObject {
                     cleanedCount += 1
                     freedBytes += item.sizeBytes
                 } catch {
-                    // 1. If moving to Trash failed via FileManager, try delegating to Finder via NSWorkspace.recycle
                     if moveToTrash {
+                        // Only try Finder recycle when moving to Trash — NEVER silently escalate to permanent rm -rf
                         _ = try? await NSWorkspace.shared.recycle([url])
-                    }
-                    if !fm.fileExists(atPath: item.fullPath) {
-                        cleanedCount += 1
-                        freedBytes += item.sizeBytes
-                    } else if (try? fm.removeItem(at: url)) != nil {
-                        cleanedCount += 1
-                        freedBytes += item.sizeBytes
+                        if !fm.fileExists(atPath: item.fullPath) {
+                            cleanedCount += 1
+                            freedBytes += item.sizeBytes
+                        } else {
+                            failedTrashCount += 1
+                            appendLog("[\(stamp)] [Leftovers] Failed to move \(item.displayPath) to Trash (permission/lock). Kept intact.\n")
+                        }
                     } else {
-                        // 2. Likely a root:admin-owned folder created by a .pkg installer (e.g. Topaz Labs LLC)
+                        // Permanent delete explicitly requested by user: queue for privileged removal if needed
                         needsPrivilegedRemoval.append(item)
                     }
                 }
             }
 
-            if !needsPrivilegedRemoval.isEmpty {
+            if !moveToTrash && !needsPrivilegedRemoval.isEmpty {
                 if let askpassPath = try? await BrewCommandRunner.shared.ensureAskpassScript() {
                     var env = ProcessInfo.processInfo.environment
                     env["SUDO_ASKPASS"] = askpassPath
@@ -2517,6 +2576,7 @@ public final class BrewStore: ObservableObject {
                         executablePath: "/usr/bin/sudo",
                         arguments: ["-A", "/bin/rm", "-rf"] + paths,
                         environment: env,
+                        trackForCancellation: false,
                         onOutput: { _ in }
                     )) ?? -1
                     for item in needsPrivilegedRemoval {
@@ -2539,7 +2599,15 @@ public final class BrewStore: ObservableObject {
                 ? tr("已移至废纸篓", "已移至垃圾桶", "Moved to Trash")
                 : tr("已彻底删除", "已徹底刪除", "Permanently deleted")
             appendLog("\n[\(stamp)] 🧹 \(modeLabel): \(cleanedCount) \(tr("项已卸载软件残留", "項已解除安裝軟體殘留", "uninstalled app leftovers")) (\(freedStr))\n")
-            if cleanedCount > 0 {
+            if failedTrashCount > 0 {
+                latestOutcomeFeedback = TaskOutcomeFeedback(
+                    isSuccess: cleanedCount > 0,
+                    title: cleanedCount > 0
+                        ? tr("已移至废纸篓 \(cleanedCount) 项，另有 \(failedTrashCount) 项因权限受限未移动", "已移至垃圾桶 \(cleanedCount) 項，另有 \(failedTrashCount) 項因權限受限未移動", "Trashed \(cleanedCount) item(s); \(failedTrashCount) skipped due to permissions")
+                        : tr("\(failedTrashCount) 项因系统权限未能移至废纸篓，已保留原文件", "\(failedTrashCount) 項因系統權限未能移至垃圾桶，已保留原檔案", "\(failedTrashCount) item(s) could not be moved to Trash and were kept intact"),
+                    subtitle: tr("为防数据丢失，移至废纸篓不会静默降级为永久删除；如需强行清除请使用「彻底删除」", "為防資料遺失，移至垃圾桶不會靜默降級為永久刪除；如需強行清除請使用「徹底刪除」", "To prevent accidental data loss, Move to Trash never falls back to rm -rf. Use Delete Permanently if needed.")
+                )
+            } else if cleanedCount > 0 {
                 latestOutcomeFeedback = TaskOutcomeFeedback(
                     isSuccess: true,
                     title: tr("已清理 \(cleanedCount) 项软件残留，释放 \(freedStr)", "已清理 \(cleanedCount) 項軟體殘留，釋放 \(freedStr)", "Cleaned \(cleanedCount) leftover items (\(freedStr) freed)"),
@@ -2959,6 +3027,7 @@ public final class BrewStore: ObservableObject {
                 executablePath: "/usr/bin/xattr",
                 arguments: ["-dr", "com.apple.quarantine"] + targetPaths,
                 environment: ProcessInfo.processInfo.environment,
+                trackForCancellation: false,
                 onOutput: { [weak store = self] chunk in
                     Task { @MainActor in
                         store?.appendLog(chunk)
@@ -2973,6 +3042,7 @@ public final class BrewStore: ObservableObject {
                     executablePath: "/usr/bin/sudo",
                     arguments: ["-A", "/usr/bin/xattr", "-dr", "com.apple.quarantine"] + targetPaths,
                     environment: env,
+                    trackForCancellation: false,
                     onOutput: { [weak store = self] chunk in
                         Task { @MainActor in
                             store?.appendLog(chunk)
@@ -3366,7 +3436,9 @@ public final class BrewStore: ObservableObject {
 
                         await cleanSafeZapResiduesAfterUninstall(forCaskToken: caskToken)
 
-                        let caskroomPath = "/opt/homebrew/Caskroom/\(caskToken)"
+                        let brewExec = await BrewCommandRunner.shared.brewExecutablePath
+                        let brewPrefix = ((brewExec as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+                        let caskroomPath = "\(brewPrefix)/Caskroom/\(caskToken)"
                         if fallbackExit == 0 || !FileManager.default.fileExists(atPath: caskroomPath) {
                             exitCode = 0
                         }
@@ -3513,6 +3585,14 @@ public final class BrewStore: ObservableObject {
 
     private func appendLog(_ text: String) {
         terminalLog.append(text)
+        if terminalLog.utf8.count > 256_000 {
+            let suffix = String(terminalLog.suffix(180_000))
+            if let newlineIdx = suffix.firstIndex(of: "\n") {
+                terminalLog = "… [Earlier log trimmed in memory; full history in brewgui.log] …\n" + suffix[suffix.index(after: newlineIdx)...]
+            } else {
+                terminalLog = suffix
+            }
+        }
         BrewCommandRunner.appendToDiskLog(text)
     }
 
@@ -3522,22 +3602,40 @@ public final class BrewStore: ObservableObject {
         getxattr(path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0
     }
 
+    private static func targetPackageTokens(in arguments: [String]) -> [String] {
+        arguments.dropFirst()
+            .filter { !$0.hasPrefix("-") }
+            .map { ($0.lowercased() as NSString).lastPathComponent }
+    }
+
     public func isPackageCurrentlyRunning(_ token: String) -> Bool {
         guard isProcessingQueue, let current = currentTask, current.status == .running else { return false }
         let lower = token.lowercased()
-        return current.arguments.contains { arg in
-            let clean = (arg.lowercased() as NSString).lastPathComponent
-            return clean == lower
+        return Self.targetPackageTokens(in: current.arguments).contains(lower)
+    }
+
+    public func downloadProgressForPackage(_ token: String) -> Double? {
+        guard isProcessingQueue, let current = currentTask, current.status == .running,
+              let info = activeDownloadInfo, let frac = info.progressFraction else {
+            return nil
         }
+        let targets = Self.targetPackageTokens(in: current.arguments)
+        let lower = token.lowercased()
+        guard targets.contains(lower) else { return nil }
+        if targets.count == 1 {
+            return frac
+        }
+        let fileLower = info.fileName.lowercased()
+        if fileLower.hasPrefix("\(lower)-") || fileLower.hasPrefix("\(lower)--") || fileLower.contains("--\(lower)--") {
+            return frac
+        }
+        return nil
     }
 
     public func isPackageQueued(_ token: String) -> Bool {
         let lower = token.lowercased()
         return taskQueue.contains { item in
-            item.arguments.contains { arg in
-                let clean = (arg.lowercased() as NSString).lastPathComponent
-                return clean == lower
-            }
+            Self.targetPackageTokens(in: item.arguments).contains(lower)
         }
     }
 

@@ -496,12 +496,40 @@ public struct MaintenanceView: View {
                     .controlSize(.small)
 
                     Button(role: .destructive) {
-                        store.cleanSelectedLeftovers(moveToTrash: false)
+                        store.confirmPermanentDeleteLeftovers = true
                     } label: {
                         Text(tr("彻底删除", "徹底刪除", "Delete Permanently"))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .confirmationDialog(
+                        tr(
+                            "确认永久删除选中的 \(store.selectedLeftoversCount) 项残留目录？",
+                            "確認永久刪除選取的 \(store.selectedLeftoversCount) 項殘留目錄？",
+                            "Permanently delete \(store.selectedLeftoversCount) selected leftover item(s)?"
+                        ),
+                        isPresented: $store.confirmPermanentDeleteLeftovers,
+                        titleVisibility: .visible
+                    ) {
+                        Button(
+                            tr("确认彻底删除（不可还原）", "確認徹底刪除（不可還原）", "Delete Permanently (Cannot Undo)"),
+                            role: .destructive
+                        ) {
+                            store.cleanSelectedLeftovers(moveToTrash: false)
+                        }
+                        Button(tr("改为移至废纸篓", "改為移至垃圾桶", "Move to Trash Instead")) {
+                            store.cleanSelectedLeftovers(moveToTrash: true)
+                        }
+                        Button(tr("取消", "取消", "Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(
+                            tr(
+                                "彻底删除将直接从磁盘抹除共 \(AppConstants.formatBytes(store.totalSelectedLeftoversBytes)) 数据且无法从废纸篓恢复，如遇受保护目录可能请求管理员密码。",
+                                "徹底刪除將直接從磁碟抹除共 \(AppConstants.formatBytes(store.totalSelectedLeftoversBytes)) 資料且無法從垃圾桶復原，如遇受保護目錄可能請求管理員密碼。",
+                                "This will permanently erase \(AppConstants.formatBytes(store.totalSelectedLeftoversBytes)) from disk without using the Trash and may request administrator privileges for root-owned folders."
+                            )
+                        )
+                    }
                 }
             }
             .padding(.horizontal, 16)

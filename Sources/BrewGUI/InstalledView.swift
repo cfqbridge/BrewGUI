@@ -62,6 +62,7 @@ public struct InstalledView: View {
     }
 
     public var body: some View {
+        let visiblePackages = filteredPackages
         VStack(spacing: 0) {
             // Top Toolbar Bar
             HStack(spacing: 10) {
@@ -216,9 +217,9 @@ public struct InstalledView: View {
                 } else {
                     Text(
                         tr(
-                            "共 \(filteredPackages.count) 款软件",
-                            "共 \(filteredPackages.count) 款軟體",
-                            "\(filteredPackages.count) items"
+                            "共 \(visiblePackages.count) 款软件",
+                            "共 \(visiblePackages.count) 款軟體",
+                            "\(visiblePackages.count) items"
                         )
                     )
                     .font(.caption)
@@ -325,7 +326,7 @@ public struct InstalledView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if filteredPackages.isEmpty {
+            } else if visiblePackages.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: store.installedCategory == .outdated ? "checkmark.seal.fill" : "shippingbox")
                         .font(.system(size: 38))
@@ -357,7 +358,7 @@ public struct InstalledView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(filteredPackages) { pkg in
+                List(visiblePackages) { pkg in
                     let isEffectivelyOutdated = pkg.isOutdated || (store.includeGreedyOutdated && pkg.isGreedyOutdated)
                     InstalledPackageRow(
                         pkg: pkg,
@@ -365,7 +366,7 @@ public struct InstalledView: View {
                         probedSizeBytes: (isEffectivelyOutdated || pkg.hasBundleVersionMismatch) ? store.sizeBytes(for: pkg.name) : nil,
                         isRunningTask: store.isPackageCurrentlyRunning(pkg.name),
                         isQueuedTask: store.isPackageQueued(pkg.name),
-                        downloadProgress: store.isPackageCurrentlyRunning(pkg.name) ? store.activeDownloadInfo?.progressFraction : nil,
+                        downloadProgress: store.downloadProgressForPackage(pkg.name),
                         onUpgrade: { store.upgradePackage(pkg) },
                         onTogglePin: { store.togglePin(pkg) },
                         onRemoveQuarantine: { store.removeQuarantine(for: pkg) },
@@ -535,7 +536,7 @@ private struct InstalledPackageRow: View {
                         }
                     } else if isEffectivelyOutdated {
                         HStack(spacing: 4) {
-                            Text(pkg.installedVersion ?? "")
+                            Text(pkg.displayInstalledVersion ?? "")
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                             Image(systemName: "arrow.right")
@@ -546,9 +547,17 @@ private struct InstalledPackageRow: View {
                                 .foregroundStyle(.orange)
                         }
                     } else {
-                        Text("v\(pkg.installedVersion ?? pkg.latestVersion)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("v\(pkg.displayInstalledVersion ?? pkg.latestVersion)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                            if pkg.isSelfUpdatedAheadOfBrew {
+                                BadgeView(
+                                    text: tr("应用内已自更新", "應用內已自更新", "Self-updated"),
+                                    color: .teal
+                                )
+                            }
+                        }
                     }
                 }
             }

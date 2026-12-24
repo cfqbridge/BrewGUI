@@ -19,6 +19,7 @@ public actor BrewCommandRunner {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    private static let logQueue = DispatchQueue(label: "local.orca.BrewGUI.log")
     private var activeProcess: Process?
     private var activeMirror: BrewMirrorSource = .official
 
@@ -26,6 +27,12 @@ public actor BrewCommandRunner {
 
     private func setActiveProcess(_ process: Process?) {
         self.activeProcess = process
+    }
+
+    private func clearActiveProcess(ifMatches process: Process) {
+        if self.activeProcess === process {
+            self.activeProcess = nil
+        }
     }
 
     public func setActiveMirror(_ mirror: BrewMirrorSource) {
@@ -83,32 +90,36 @@ public actor BrewCommandRunner {
     }
 
     public static func appendToDiskLog(_ text: String) {
-        guard let url = try? logFileURL(),
-              let data = text.data(using: .utf8) else { return }
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: data)
-        } else if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
+        guard let data = text.data(using: .utf8) else { return }
+        logQueue.async {
+            guard let url = try? logFileURL() else { return }
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: data)
+            } else if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            }
         }
     }
 
     /// Truncates `brewgui.log` if it exceeds `maxBytes` (default 2 MB), keeping the last `keepLines` lines so disk logs stay compact.
     public static func rotateLogIfNeeded(maxBytes: UInt64 = 2 * 1024 * 1024, keepLines: Int = 2000) {
-        guard let url = try? logFileURL(),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let fileSize = attrs[.size] as? UInt64,
-              fileSize > maxBytes,
-              let content = try? String(contentsOf: url, encoding: .utf8) else {
-            return
+        logQueue.async {
+            guard let url = try? logFileURL(),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let fileSize = attrs[.size] as? UInt64,
+                  fileSize > maxBytes,
+                  let content = try? String(contentsOf: url, encoding: .utf8) else {
+                return
+            }
+            let allLines = content.components(separatedBy: .newlines)
+            let suffixLines = allLines.suffix(keepLines)
+            let header = "=== [Log Trimmed: kept last \(suffixLines.count) lines from \(fileSize / 1024) KB] ===\n"
+            let newContent = header + suffixLines.joined(separator: "\n")
+            try? newContent.write(to: url, atomically: true, encoding: .utf8)
         }
-        let allLines = content.components(separatedBy: .newlines)
-        let suffixLines = allLines.suffix(keepLines)
-        let header = "=== [Log Trimmed: kept last \(suffixLines.count) lines from \(fileSize / 1024) KB] ===\n"
-        let newContent = header + suffixLines.joined(separator: "\n")
-        try? newContent.write(to: url, atomically: true, encoding: .utf8)
     }
 
     public func ensureAskpassScript() throws -> String {
@@ -180,10 +191,25 @@ public actor BrewCommandRunner {
 
                 do {
                     try process.run()
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    var outData = Data()
+                    var errData = Data()
+                    let readGroup = DispatchGroup()
+
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
+                    }
+
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        readGroup.leave()
+                    }
+
+                    readGroup.wait()
                     process.waitUntilExit()
-                    let errStr = String(data: errData, encoding: .utf8) ?? ""
+                    let errStr = String(decoding: errData, as: UTF8.self)
                     continuation.resume(returning: (outData, errStr, process.terminationStatus))
                 } catch {
                     continuation.resume(throwing: error)
@@ -214,6 +240,7 @@ public actor BrewCommandRunner {
         executablePath: String,
         arguments: [String],
         environment: [String: String],
+        trackForCancellation: Bool = true,
         onOutput: @escaping @Sendable (String) -> Void
     ) async throws -> Int32 {
         return try await withCheckedThrowingContinuation { continuation in
@@ -231,27 +258,35 @@ public actor BrewCommandRunner {
                 handle.readabilityHandler = { fileHandle in
                     let data = fileHandle.availableData
                     guard !data.isEmpty else { return }
-                    if let text = String(data: data, encoding: .utf8) {
+                    let text = String(decoding: data, as: UTF8.self)
+                    if !text.isEmpty {
                         onOutput(text)
                     }
                 }
 
                 process.terminationHandler = { [weak self = self] proc in
-                    Task {
-                        await self?.setActiveProcess(nil)
+                    if trackForCancellation {
+                        Task {
+                            await self?.clearActiveProcess(ifMatches: proc)
+                        }
                     }
                     handle.readabilityHandler = nil
                     let remaining = handle.readDataToEndOfFile()
-                    if !remaining.isEmpty, let text = String(data: remaining, encoding: .utf8) {
-                        onOutput(text)
+                    if !remaining.isEmpty {
+                        let text = String(decoding: remaining, as: UTF8.self)
+                        if !text.isEmpty {
+                            onOutput(text)
+                        }
                     }
                     continuation.resume(returning: proc.terminationStatus)
                 }
 
                 do {
                     try process.run()
-                    Task {
-                        await self.setActiveProcess(process)
+                    if trackForCancellation {
+                        Task {
+                            await self.setActiveProcess(process)
+                        }
                     }
                 } catch {
                     handle.readabilityHandler = nil

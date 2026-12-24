@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 2.1.261108)'
+        description: 'Release version (e.g. 3.5.261224; leave empty to read from scripts/bundle_app.sh)'
         required: false
-        default: '2.1.261108'
+        default: ''
 
 permissions:
   contents: write
@@ -27,8 +27,11 @@ jobs:
             TAG_NAME="${{ github.ref_name }}"
             VERSION="${TAG_NAME#v}"
           else
-            VERSION="${{ github.event.inputs.version || '2.1.261108' }}"
-            VERSION="${VERSION#v}"
+            INPUT_VER="${{ github.event.inputs.version }}"
+            if [[ -z "$INPUT_VER" ]]; then
+              INPUT_VER="$(grep -E '^APP_VERSION=' scripts/bundle_app.sh | head -n 1 | sed -E 's/.*:-([^}]+)\}.*/\1/')"
+            fi
+            VERSION="${INPUT_VER#v}"
             TAG_NAME="v${VERSION}"
           fi
           echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
@@ -40,23 +43,9 @@ jobs:
           chmod +x scripts/bundle_app.sh
           ./scripts/bundle_app.sh
 
-      - name: Generate Checksums & version.json for Auto-Update
+      - name: Verify Generated version.json
         run: |
-          cd dist
-          SHA256=$(shasum -a 256 BrewGUI.dmg | awk '{print $1}')
-          echo "SHA256: $SHA256"
-          echo "BREWGUI_SHA256=$SHA256" >> $GITHUB_ENV
-          
-          cat > version.json <<EOF
-          {
-            "version": "${{ env.APP_VERSION }}",
-            "release_date": "$(date +%Y-%m-%d)",
-            "download_url": "https://github.com/cfqbridge/BrewGUI/releases/latest/download/BrewGUI.dmg",
-            "sha256": "$SHA256",
-            "release_page": "https://github.com/cfqbridge/BrewGUI/releases"
-          }
-          EOF
-          cat version.json
+          cat dist/version.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

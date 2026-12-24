@@ -207,7 +207,9 @@ public struct PackageDetailSheetView: View {
                             color: .blue,
                             title: tr("当前状态", "目前狀態", "Status"),
                             value: isInstalled
-                                ? "\(tr("已安装", "已安裝", "Installed")) (\(target.installedVersion ?? ""))"
+                                ? (target.isSelfUpdatedAheadOfBrew
+                                    ? "\(tr("已安装", "已安裝", "Installed")) (\(target.installedVersion ?? "") · \(tr("应用内已自更新", "應用內已自更新", "Self-updated")))"
+                                    : "\(tr("已安装", "已安裝", "Installed")) (\(target.installedVersion ?? ""))")
                                 : (resolvedAppPath != nil ? tr("本机已有应用", "本機已有應用", "Found on Mac") : tr("未安装", "未安裝", "Not Installed"))
                         )
 

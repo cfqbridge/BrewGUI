@@ -47,6 +47,7 @@ public enum NavigationTab: String, CaseIterable, Identifiable {
 
 public struct MainWindowView: View {
     @ObservedObject var store: BrewStore
+    @Environment(\.openWindow) private var openWindow
 
     public init(store: BrewStore) {
         self.store = store
@@ -139,7 +140,10 @@ public struct MainWindowView: View {
                 }
             }
         }
-        .onAppear { WindowPolicyManager.shared.mainWindowDidAppear() }
+        .onAppear {
+            WindowPolicyManager.shared.registerOpenWindowAction(openWindow)
+            WindowPolicyManager.shared.mainWindowDidAppear()
+        }
         .onDisappear { WindowPolicyManager.shared.mainWindowDidDisappear() }
     }
 }
@@ -484,6 +488,15 @@ public final class WindowPolicyManager {
     public static let shared = WindowPolicyManager()
 
     private var openMainWindowCount = 0
+    private var registeredOpenWindowAction: OpenWindowAction?
+
+    public func registerOpenWindowAction(_ action: OpenWindowAction) {
+        self.registeredOpenWindowAction = action
+    }
+
+    public var hasRegisteredOpenWindowAction: Bool {
+        registeredOpenWindowAction != nil
+    }
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -535,20 +548,22 @@ public final class WindowPolicyManager {
 
     public func activateAndShowMainWindow(openWindowAction: OpenWindowAction? = nil) {
         NSApp.setActivationPolicy(.regular)
-        if let existing = NSApp.windows.first(where: { $0.styleMask.contains(.titled) }) {
+        if let existing = NSApp.windows.first(where: {
+            !($0 is NSPanel) && $0.styleMask.contains(.titled) && $0.title.contains("BrewGUI")
+        }) {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        if let openWindowAction {
-            openWindowAction(id: "main-window")
+        if let action = openWindowAction ?? registeredOpenWindowAction {
+            action(id: "main-window")
         }
         NSApp.activate(ignoringOtherApps: true)
     }
 
     private func checkVisibleMainWindowsAfterClose() {
         let remainingStandardWindows = NSApp.windows.filter { win in
-            win.isVisible && win.styleMask.contains(.titled)
+            win.isVisible && !(win is NSPanel) && win.styleMask.contains(.titled) && win.title.contains("BrewGUI")
         }
         if remainingStandardWindows.isEmpty {
             openMainWindowCount = 0
@@ -1392,9 +1407,17 @@ public final class StatusBarController: NSObject, NSApplicationDelegate {
 
     public func showOrCreateMainWindow() {
         NSApp.setActivationPolicy(.regular)
-        if let existing = NSApp.windows.first(where: { $0.styleMask.contains(.titled) && $0.title.contains("BrewGUI") }) {
+        if let existing = NSApp.windows.first(where: {
+            !($0 is NSPanel) && $0.styleMask.contains(.titled) && $0.title.contains("BrewGUI")
+        }) {
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        // Prefer SwiftUI's native WindowGroup so the sidebar-collapse Toolbar & window lifecycle stay consistent
+        if WindowPolicyManager.shared.hasRegisteredOpenWindowAction {
+            WindowPolicyManager.shared.activateAndShowMainWindow()
             return
         }
 
@@ -1404,7 +1427,7 @@ public final class StatusBarController: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "BrewGUI v\(AppConstants.versionString) — \(tr("Homebrew 管理器", "Homebrew 管理器", "Homebrew Manager"))"
+        window.title = "BrewGUI — \(tr("Homebrew 管理器", "Homebrew 管理器", "Homebrew Manager"))"
         window.center()
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: MainWindowView(store: BrewStore.shared))
@@ -1493,14 +1516,16 @@ public struct BrewGUIApp: App {
 
         // Single-instance cleanup: terminate any stale BrewGUI instances left running from prior builds
         let currentPID = ProcessInfo.processInfo.processIdentifier
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "local.orca.BrewGUI")
-            where app.processIdentifier != currentPID {
-            app.forceTerminate()
+        let existingInstances = NSRunningApplication.runningApplications(withBundleIdentifier: "local.orca.BrewGUI")
+            .filter { $0.processIdentifier != currentPID }
+        if let existing = existingInstances.first {
+            existing.activate(options: [.activateAllWindows])
+            exit(0)
         }
     }
 
     public var body: some Scene {
-        WindowGroup("BrewGUI v\(AppConstants.versionString) — Homebrew 管理器", id: "main-window") {
+        WindowGroup(tr("BrewGUI — Homebrew 管理器", "BrewGUI — Homebrew 管理器", "BrewGUI — Homebrew Manager"), id: "main-window") {
             MainWindowView(store: store)
         }
         .defaultSize(width: 980, height: 640)
@@ -1720,7 +1745,7 @@ public struct BrewGUIApp: App {
         s.currentTask = nil
         s.activeDownloadInfo = nil
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — Homebrew 管理器") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — Homebrew 管理器") {
                 MainWindowView(store: s)
             },
             size: NSSize(width: 1020, height: 660),
@@ -1732,7 +1757,7 @@ public struct BrewGUIApp: App {
         s.catalogTypeFilter = .adoptable
         s.catalogSearchQuery = ""
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — Homebrew 管理器") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — Homebrew 管理器") {
                 MainWindowView(store: s)
             },
             size: NSSize(width: 1020, height: 660),
@@ -1757,7 +1782,7 @@ public struct BrewGUIApp: App {
         ==> Downloading https://dldir1.qq.com/weixin/mac/WeChatMac.dmg
         """
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — Homebrew 管理器") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — Homebrew 管理器") {
                 MainWindowView(store: s)
             },
             size: NSSize(width: 1020, height: 660),
@@ -1770,7 +1795,7 @@ public struct BrewGUIApp: App {
         s.activeDownloadInfo = nil
         s.selectedTab = .maintenance
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — Homebrew 管理器") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — Homebrew 管理器") {
                 MainWindowView(store: s)
             },
             size: NSSize(width: 1020, height: 660),
@@ -1788,7 +1813,7 @@ public struct BrewGUIApp: App {
         """
         s.parseBatchInput()
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — Homebrew 管理器") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — Homebrew 管理器") {
                 MainWindowView(store: s)
             },
             size: NSSize(width: 1020, height: 660),
@@ -1810,7 +1835,7 @@ public struct BrewGUIApp: App {
         s.isBrewInstalled = false
         s.copiedInstallCommand = true
         await snapshotView(
-            WindowChromeSnapshotWrapper(title: "BrewGUI v\(AppConstants.versionString) — 首次启动环境向导") {
+            WindowChromeSnapshotWrapper(title: "BrewGUI — 首次启动环境向导") {
                 BrewMissingGuideView(store: s)
             },
             size: NSSize(width: 920, height: 560),

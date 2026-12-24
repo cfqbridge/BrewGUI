@@ -251,7 +251,7 @@ public struct SearchView: View {
                     isTapUntrusted: store.isTapUntrusted(entry.tap),
                     isRunningTask: store.isPackageCurrentlyRunning(entry.name),
                     isQueuedTask: store.isPackageQueued(entry.name),
-                    downloadProgress: store.isPackageCurrentlyRunning(entry.name) ? store.activeDownloadInfo?.progressFraction : nil,
+                    downloadProgress: store.downloadProgressForPackage(entry.name),
                     onInstall: { store.installCatalogEntry(entry, forceOverwrite: adoptApp != nil) },
                     onAdopt: { forceUpgrade in
                         store.adoptCask(
@@ -451,7 +451,7 @@ public struct SearchView: View {
                         isLocalOlderThanCask: store.adoptCandidate(for: entry.name)?.isLocalOlderThanCask ?? false,
                         isRunningTask: store.isPackageCurrentlyRunning(entry.name),
                         isQueuedTask: store.isPackageQueued(entry.name),
-                        downloadProgress: store.isPackageCurrentlyRunning(entry.name) ? store.activeDownloadInfo?.progressFraction : nil,
+                        downloadProgress: store.downloadProgressForPackage(entry.name),
                         onInstall: { store.installCatalogEntry(entry, forceOverwrite: adoptApp != nil) },
                         onAdopt: { forceUpgrade in
                             store.adoptCask(
@@ -684,7 +684,7 @@ private struct FeaturedDiscoveryCard: View {
                         .foregroundStyle(.tertiary)
 
                     if let installedPkg {
-                        Text("· \(tr("已安装", "已安裝", "Installed")) \(installedPkg.installedVersion ?? "")")
+                        Text("· \(tr("已安装", "已安裝", "Installed")) \(installedPkg.displayInstalledVersion ?? "")")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.green)
                     } else if !entry.version.isEmpty {
@@ -833,7 +833,7 @@ private struct SearchCatalogRow: View {
 
                     if let installedPkg {
                         BadgeView(
-                            text: "\(tr("已安装", "已安裝", "Installed")) \(installedPkg.installedVersion ?? "")",
+                            text: "\(tr("已安装", "已安裝", "Installed")) \(installedPkg.displayInstalledVersion ?? "")",
                             color: .green
                         )
                     } else if adoptableApp != nil {
@@ -1263,7 +1263,7 @@ public struct AdoptDecisionGuideSheet: View {
                     title: tr("2. 生产力版本锁定 / 老版本插件兼容", "2. 生產力版本鎖定 / 老版本外掛相容", "2. Version-Locked Pro & Plugin Apps"),
                     examples: tr("例：Blender (工程兼容)、Eagle (旧版插件)", "例：Blender (工程相容)、Eagle (舊版外掛)", "e.g. Blender, Eagle, Unity, OBS"),
                     reason: tr("生产环境常需锁定特定小版本以兼容团队工程或第三方插件，盲目升级会导致插件失效。", "生產環境常需鎖定特定小版本以相容團隊工程或第三方外掛，盲目升級會導致外掛失效。", "Upgrading may break third-party plugins or project compatibility."),
-                    actionBadge: tr("建议动作：忽略（或点「仅认领」后锁定版本）", "建議動作：忽略（或點「僅認領」後鎖定版本）", "Action: Ignore (or Adopt Only + Pin)")
+                    actionBadge: tr("建议动作：忽略（或点「仅保留旧版纳入」，切勿点升级）", "建議動作：忽略（或點「僅保留舊版納入」，切勿點升級）", "Action: Ignore (or Manage Without Updating)")
                 )
 
                 guideCard(

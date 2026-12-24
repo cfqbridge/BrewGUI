@@ -191,7 +191,7 @@ public struct BatchInstallView: View {
                                 .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
                         )
                         .onChange(of: store.batchInputText) { _, _ in
-                            store.parseBatchInput()
+                            store.scheduleBatchInputParse()
                         }
 
                     Text(tr("支持命令或 Brewfile：`brew \"jq\"` / `cask \"iina\"` / `wget ripgrep`", "支援命令或 Brewfile：`brew \"jq\"` / `cask \"iina\"` / `wget ripgrep`", "Supports CLI or Brewfile: `brew \"jq\"` / `cask \"iina\"` / `wget ripgrep`"))

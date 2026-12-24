@@ -78,13 +78,17 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
 
 /// Global localization helper returning the string matching the active language (`简体中文`, `繁體中文`, or `English`).
 @inline(__always)
-public func tr(_ zhHans: String, _ zhHant: String, _ en: String) -> String {
+public func tr(
+    _ zhHans: @autoclosure () -> String,
+    _ zhHant: @autoclosure () -> String,
+    _ en: @autoclosure () -> String
+) -> String {
     switch AppLanguage.currentResolved {
     case .zhHans:
-        return zhHans
+        return zhHans()
     case .zhHant:
-        return zhHant
+        return zhHant()
     case .en:
-        return en
+        return en()
     }
 }
